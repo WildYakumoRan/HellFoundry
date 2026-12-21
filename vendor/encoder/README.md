@@ -1,3 +1,6 @@
+# Attention
+`ffmpeg.exe` is required in this path. Please download it at the official site [ffmpeg.org](ffmpeg.org)
+
 # wem-encoder
 
 Turns a PCM `.wav` into a Wwise Vorbis `.wem` without Wwise. It works on Linux and Windows, and it is the inverse of [ww2ogg](https://github.com/hcs64/ww2ogg).
