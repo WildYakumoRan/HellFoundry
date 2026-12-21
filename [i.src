@@ -1,0 +1,11 @@
+### Error
+SyntaxError: Unexpected token ','
+    at eval (eval at evaluate (:368:30), <anonymous>:2:38)
+    at UtilityScript.evaluate (<anonymous>:370:16)
+    at UtilityScript.<anonymous> (<anonymous>:1:44)
+### Page
+- Page URL: https://blog.de.playstation.com/2024/05/16/wie-die-namen-arrowhead-game-studios-und-helldivers-2-entstanden-sind/
+- Page Title: Wie die Namen Arrowhead Game Studios und Helldivers 2 entstanden sind – Der deutschsprachige PlayStation Blog
+- Console: 1 errors, 1 warnings
+### Events
+- New console entries: .playwright-cli\console-2026-12-20T07-14-45-514Z.log#L3

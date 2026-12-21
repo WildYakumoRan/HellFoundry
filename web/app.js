@@ -1,0 +1,426 @@
+import * as T from 'three'
+import {OrbitControls} from './three/OrbitControls.js'
+import {TransformControls} from './three/TransformControls.js'
+const $=id=>document.getElementById(id), all=s=>[...document.querySelectorAll(s)], status=t=>$('status').textContent=t
+const tower='a8ae6952b375ef6c',badge='39b278e635929e71',rad=Math.PI/180
+const api=async(path,data)=>{let r=await fetch('/'+path,data?{method:'POST',body:JSON.stringify(data),headers:{'Content-Type':'application/json'}}:{});if(!r.ok)throw Error((await r.json()).error);return path.startsWith('mesh?')?r.arrayBuffer():r.json()}
+window.onunhandledrejection=e=>status('提示　'+e.reason.message)
+window.onerror=msg=>status(String(msg))
+const el=(t,txt='',cls='')=>{let a=document.createElement(t);a.className=cls;a.textContent=txt;return a}
+const btn=(t,fn)=>{let b=el('button',t);b.onclick=fn;return b}
+const catalog=await api('catalog'),lib=new Map(catalog.map(([id,name,path])=>[id,{name:name||path.split('/').pop()||id,path}]))
+const scene=new T.Scene(),cam=new T.PerspectiveCamera(38,1,.05,15000),view=$('stage')
+cam.up.set(0,0,1)
+const renderer=new T.WebGLRenderer({canvas:view,antialias:true,alpha:true})
+renderer.setPixelRatio(Math.min(2,devicePixelRatio))
+const orbit=new OrbitControls(cam,view),gizmo=new TransformControls(cam,view),assembly=new T.Group()
+scene.add(assembly,gizmo.getHelper());gizmo.setSize(.74)
+function light(scene){
+ scene.add(new T.HemisphereLight(0xe8f3ff,0x8492b0,1.65))
+ for(let [x,y,z,c,i] of [[4,-7,9,0xffffff,2.4],[-6,2,5,0x9adfff,3.5],[5,4,3,0xb195ff,2.4]]){
+  let l=new T.DirectionalLight(c,i);l.position.set(x,y,z);scene.add(l)
+ }
+}
+light(scene)
+const grid=new T.GridHelper(240,120,0x83a5be,0x536d85);grid.rotation.x=Math.PI/2;grid.material.transparent=true;grid.material.opacity=.33;scene.add(grid)
+const thumb=new T.WebGLRenderer({canvas:$('thumb'),alpha:true,antialias:true}),mini=new T.Scene(),tc=new T.PerspectiveCamera(35,110/86,.001,6000)
+tc.up.set(0,0,1);light(mini)
+let hatch,sample,doc,selected=-1,active,meta,filter='收藏',playing=false,angle=0,ghost,epoch=0,history=[],redo=[],drag,tool='translate',targetInfo,cache=new Map(),busy=false
+const spec=()=>doc.target===tower&&doc.group===1
+// Free preview buffers after they leave both scenes. Shared meshes stay live.
+function trimMeshes(){
+ const used=new Set()
+ for(const s of [scene,mini])s.traverse(o=>{if(o.geometry)used.add(o.geometry)})
+ let bytes=0
+ for(const [key,entry] of [...cache].reverse()){
+  let g=entry.mesh
+  if(!g||used.has(g))continue
+  bytes+=g.attributes.position.array.byteLength+g.attributes.normal.array.byteLength+g.index.array.byteLength
+  if(bytes>24*1024*1024||cache.size>32){g.dispose();cache.delete(key)}
+ }
+}
+let trimTimer
+function trimSoon(){clearTimeout(trimTimer);trimTimer=setTimeout(trimMeshes,500)}
+async function geo(k,m=-1){
+ let key=k+'@'+m
+ if(!cache.has(key))cache.set(key,api('mesh?k='+k+'&m='+m).then(buf=>{
+  let [n,s]=new Uint32Array(buf,0,2),g=new T.BufferGeometry()
+  g.setAttribute('position',new T.BufferAttribute(new Float32Array(buf,8,n*3),3));g.setIndex(new T.BufferAttribute(new Uint32Array(buf,8+n*12,s),1))
+  g.computeVertexNormals();g.computeBoundingBox();g.computeBoundingSphere()
+  cache.get(key).mesh=g;trimSoon();return g
+ }).catch(e=>{cache.delete(key);throw e}))
+ const entry=cache.get(key);cache.delete(key);cache.set(key,entry)
+ return entry
+}
+const center=g=>g.boundingBox.getCenter(new T.Vector3()),dims=g=>g.boundingBox.getSize(new T.Vector3())
+const steel=new T.MeshStandardMaterial({color:0x899aaa,metalness:.48,roughness:.58,side:T.DoubleSide})
+const blue=new T.MeshStandardMaterial({color:0x6255bb,metalness:.5,roughness:.42,side:T.DoubleSide})
+const cyan=new T.MeshStandardMaterial({color:0x55ddff,emissive:0x149bdb,metalness:.22,roughness:.31,side:T.DoubleSide})
+const red=new T.MeshStandardMaterial({color:0x992728,emissive:0xaa1605,side:T.DoubleSide})
+const wire=new T.MeshBasicMaterial({color:0xffdb83,wireframe:true,transparent:true,opacity:.14,depthWrite:false})
+const outline=new T.BoxHelper(new T.Mesh(),0xffdb54);scene.add(outline);outline.visible=false
+const pink=new T.MeshStandardMaterial({color:0xff3769,emissive:0x760619,roughness:.52,side:T.DoubleSide})
+function broken(d=doc){return d._showWreck&&d.wreck&&d.target===tower&&d.group===1}
+function pieces(d=doc){return broken(d)?d.wreck:d.parts}
+function paint(i){
+ let p=pieces()[i],g=assembly.children[i],o=g.children[0]
+ o.material=broken()&&p.tongue?pink:spec()&&p.glow?(doc.color?cyan:red):(spec()&&doc.color?blue:steel)
+ g.position.fromArray(p.pos);g.rotation.fromArray(p.rot.map(v=>v*rad));g.scale.fromArray(p.size);g.visible=!p.hidden
+}
+async function make(p){
+ let geo0=await geo(p.key,p.mesh),o=new T.Mesh(geo0,steel),g=new T.Group(),d=dims(geo0)
+ o.scale.set(...d.toArray().map(v=>1/Math.max(.000001,v)));o.position.copy(center(geo0)).negate().multiply(o.scale)
+ g.add(o);return g
+}
+function bounds(){
+ let box=new T.Box3()
+ for(let g of assembly.children)if(g.visible)box.expandByObject(g,true)
+ if(box.isEmpty())box.set(new T.Vector3(-2,-2,0),new T.Vector3(2,2,4))
+ return box
+}
+function fit(axis='透视'){
+ let b=bounds(),c=b.getCenter(new T.Vector3()),s=b.getSize(new T.Vector3()),dir=({正:[0,-1,0],侧:[1,0,0],顶:[0,-.0001,1]})[axis]||[.29,-1,.13]
+ let dist=Math.max(s.z,Math.hypot(s.x,s.y)/cam.aspect,axis==='顶'?s.y:0)*1.84+Math.min(s.y,s.x)*.32
+ cam.position.copy(c).addScaledVector(new T.Vector3(...dir).normalize(),Math.max(dist,.2));orbit.target.copy(c);orbit.update();$('viewName').textContent=axis
+}
+function resize(){
+ let w=view.clientWidth,h=view.clientHeight;renderer.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix()
+}
+new ResizeObserver(resize).observe($('view'));resize()
+let prev=performance.now()
+function frame(t){
+ if(playing)turn(angle+Math.min(.1,(t-prev)/1000)*360/(doc.seconds||24))
+ prev=t
+ if(outline.visible)outline.update()
+ renderer.render(scene,cam);requestAnimationFrame(frame)
+}
+requestAnimationFrame(frame)
+function turn(n){angle=n%360;assembly.rotation.z=angle*rad;$('time').value=angle;$('angle').value=Math.round(angle)+'°'}
+function stop(){playing=false;turn(0);$('play').textContent='▶　预览自转'}
+$('time').oninput=()=>{playing=false;gizmo.detach();outline.visible=false;turn(+$('time').value);$('play').textContent='↺　复位'}
+$('play').onclick=()=>{if(playing||angle){stop();select(selected)}else{playing=true;gizmo.detach();outline.visible=false;$('play').textContent='■　停止预览'}}
+$('grid').onchange=e=>grid.visible=e.target.checked
+$('ghost').onchange=()=>{if(ghost)ghost.visible=$('ghost').checked}
+for(let [id,dir] of Object.entries({front:'正',side:'侧',above:'顶',persp:'透视',fit:'透视'}))$(id).onclick=()=>fit(dir)
+function assetButton(k,fn){
+ let {name,path}=lib.get(k),b=btn('',fn);b.className='item';b.title=path+' · '+k
+ let t=el('span','','flex');t.append(el('b',name),el('small',name===path.split('/').pop()?path.split('/').slice(-3,-1).join('/'):path.split('/').pop()))
+ b.append(el('span',k===badge?'◉':'⬡','cube'),t);return b
+}
+function results(q,type,root,onClick){
+ root.replaceChildren();let words=q.trim().toLowerCase().split(/\s+/)
+ let hits=catalog.filter(([k,name,path])=>words.every(w=>(k+' '+name+' '+path).toLowerCase().includes(w))&&(type==='全部'||(type==='收藏'?name:type==='机器人'?/cyborg|\/cy_/.test(path):/illuminate|\/il_/.test(path))))
+ let off=0
+ function more(){
+  for(let [k] of hits.slice(off,off+90)){let b=assetButton(k,()=>onClick(k,b));b.dataset.k=k;b.classList.toggle('active',root===$('assets')&&k===active);root.append(b)}
+  off+=90
+  if(off<hits.length){let next=btn('继续显示 · '+(hits.length-off),()=>{next.remove();more()});root.append(next)}
+ }
+ more();if(!hits.length)root.append(el('p','没有匹配的资产'))
+ return hits.length
+}
+function library(){let q=$('search').value;$('total').textContent=results(q,q&&filter==='收藏'?'全部':filter,$('assets'),choose)+' 项'}
+$('search').oninput=library
+for(let b of all('[data-type]'))b.onclick=()=>{filter=b.dataset.type;all('[data-type]').forEach(t=>t.classList.toggle('on',t===b));library()}
+async function choose(k){
+ active=k;meta=null;all('#assets .item').forEach(b=>b.classList.toggle('active',b.dataset.k===k));$('assetName').textContent=lib.get(k).name;$('assetId').textContent=k
+ $('meshes').replaceChildren();$('add').disabled=$('asTarget').disabled=true
+ if(sample)mini.remove(sample);thumb.clear()
+ try{
+ let a=await api('info?k='+k);if(k!==active)return;meta=a
+ for(let x of a.meshes)$('meshes').add(new Option('网格 '+x.id+'　·　'+x.faces.toLocaleString()+' 面　/ 组 '+x.group,x.id))
+ if(k===badge)$('meshes').add(new Option('徽记浮雕',-1))
+ $('meshes').value=a.default;$('asTarget').disabled=!a.groups.length;await preview()
+ }catch(e){if(active===k){$('meshes').add(new Option('该项不支持独立网格'));status('无法载入　'+e.message)}}
+}
+async function preview(){
+ let k=active,m=+$('meshes').value;$('add').disabled=true
+ let g=await geo(k,m);if(k!==active||m!==+$('meshes').value)return
+ if(sample)mini.remove(sample);sample=new T.Mesh(g,steel);mini.add(sample);sample.position.copy(center(g)).negate()
+ tc.position.set(.8,-1.2,.65).normalize().multiplyScalar(g.boundingSphere.radius*3.55);tc.lookAt(0,0,0);thumb.render(mini,tc)
+ $('add').disabled=false
+}
+$('meshes').onchange=preview
+function snapshot(){return JSON.stringify(doc)}
+function checkpoint(s=snapshot()){history.push(s);if(history.length>60)history.shift();redo=[]}
+function stats(){
+ let v=0,f=0
+ for(let g of assembly.children)if(g.visible){let a=g.children[0].geometry;v+=a.attributes.position.count;f+=a.index.count/3}
+ $('stats').textContent=v.toLocaleString()+' 顶点 · '+f.toLocaleString()+' 面';$('stats').style.color=v>65535?'salmon':''
+ $('extent').textContent=bounds().getSize(new T.Vector3()).toArray().map(v=>v.toFixed(1)).join(' × ')+' m'
+ if(spec()&&bounds().max.z>42.71)$('extent').textContent+='　⚠ 高于出机点'
+ $('undo').disabled=!history.length;$('redo').disabled=!redo.length
+}
+async function setTarget(k,group,a){
+ if(!a.groups.length)throw Error('目标需要独立的单网格 LOD 组')
+ let g=a.groups.find(g=>g.id===group)||a.groups[0]
+ if(broken()&&(k!==tower||g.id!==1)){
+  doc._showWreck=false
+  await load(doc,false)
+ }
+ let geo0=await geo(k,g.mesh)
+ if(ghost)scene.remove(ghost);ghost=new T.Mesh(geo0,wire);ghost.visible=$('ghost').checked;scene.add(ghost)
+ if(hatch)scene.remove(hatch)
+ if(k===tower&&g.id===1){
+  hatch=new T.Mesh(await geo(tower,22),steel);hatch.position.set(6.00654,-.25013,32.1511);scene.add(hatch);hatch.visible=!!doc.doors&&!broken()
+ }
+ targetInfo=a;doc.target=k;doc.group=g.id;$('targetName').textContent=lib.get(k).name+'  ·  '+k;$('targetName').title=lib.get(k).path
+ $('groups').replaceChildren()
+ for(let v of a.groups)$('groups').add(new Option((k===tower?['残骸','完整塔身','舱门'][v.id]:'组 '+v.id)+'　/　网格 '+v.mesh+'　·　'+v.lod+' 级 LOD',v.id))
+ $('audio').disabled=!!broken()&&doc.audioBinding!=='both'
+ $('audio').checked=!!doc.audio&&!$('audio').disabled
+ $('audio').parentNode.lastChild.textContent=doc.audioBinding==='both'?' 持续音乐':broken()?' 残骸静音':' 塔身音乐'
+ $('wreck').hidden=!spec()||!doc.wreck;$('wreck').textContent=broken()?'返回塔身':'查看残骸'
+ $('wreck').classList.toggle('on',!!broken());$('pinkWrap').hidden=!broken()
+ for(let id of ['play','time','seconds','doors'])$(id).disabled=!!broken()
+ $('groups').value=g.id;$('special').hidden=!spec();$('glow').disabled=!spec();$('play').title=spec()?'使用导出的自转周期':'仅预览，其他目标导出静态网格'
+ $('ghost').parentNode.lastChild.textContent=spec()?' 原塔叠影':' 目标叠影'
+ assembly.children.forEach((_,i)=>paint(i))
+}
+async function changeTarget(k,group){
+ let a=await api('info?k='+k)
+ if(!a.groups.length)throw Error('未找到可替换的单网格 LOD 组')
+ let old=snapshot()
+ await setTarget(k,group??(k===tower?1:a.groups.find(g=>g.mesh===a.default)?.id),a);checkpoint(old);stats();status('替换目标已更改 · 勾选叠影可对照原模型')
+}
+$('groups').onchange=()=>changeTarget(doc.target,+$('groups').value)
+$('asTarget').onclick=()=>changeTarget(active,meta.groups.find(g=>g.mesh===+$('meshes').value)?.id)
+async function load(data,reset=true){
+ let id=++epoch;let [a,objects]=await Promise.all([api('info?k='+data.target),Promise.all(pieces(data).map(make))]);if(id!==epoch)return
+ stop();doc=data;assembly.clear();trimSoon();for(let g of objects)assembly.add(g)
+ $('name').value=doc.name;$('seconds').value=doc.seconds
+ for(let key of ['color','audio','doors'])$(key).checked=!!doc[key]
+ await setTarget(doc.target,doc.group,a)
+ if(reset){history=[];redo=[];fit()}
+ select(-1);status('已载入　'+doc.name+'　·　预览使用简化材质')
+}
+$('name').onchange=e=>{checkpoint();doc.name=e.target.value;stats()}
+for(let key of ['color','audio','doors','seconds'])$(key).onchange=e=>{checkpoint();doc[key]=key==='seconds'?+e.target.value:e.target.checked;if(hatch)hatch.visible=!!doc.doors&&!broken();assembly.children.forEach((_,i)=>paint(i));stats()}
+$('undo').onclick=()=>{if(history.length){redo.push(snapshot());load(JSON.parse(history.pop()),false)}}
+$('redo').onclick=()=>{if(redo.length){history.push(snapshot());load(JSON.parse(redo.pop()),false)}}
+let fields=[]
+$('fields').append(el('span'),...['X','Y','Z'].map(t=>el('b',t,t.toLowerCase())))
+for(let [key,title] of Object.entries({pos:'位置',rot:'角度',size:'尺寸'})){
+ $('fields').append(el('span',title))
+ for(let i=0;i<3;i++){
+  let input=el('input');input.type='number';input.step=key==='rot'?1:.1;input.setAttribute('aria-label',title+'XYZ'[i])
+  input.onchange=()=>{
+   let p=pieces()[selected],v=+input.value;if(!p||!input.value||!isFinite(v)||(key==='size'&&v<=0))return sync()
+   checkpoint();if(key==='size'&&$('link').checked)p.size=p.size.map(t=>t*v/p.size[i]);else p[key][i]=v
+   paint(selected);sync();stats()
+  }
+  fields.push([input,key,i]);$('fields').append(input)
+ }
+}
+function sync(){
+ let p=pieces()[selected]
+ for(let [field,k,i] of fields){field.disabled=!p;field.value=p?+p[k][i].toFixed(4):''}
+ $('pink').checked=!!p?.tongue;$('pink').disabled=!p; $('label').value=p?.name||'';$('glow').checked=!!p?.glow;$('glow').disabled=!p||!spec()
+ for(let id of ['label','dup','remove'])$(id).disabled=!p
+}
+function select(i){
+ stop();selected=i;gizmo.detach();outline.visible=false
+ let g=assembly.children[i]
+ if(g?.visible){gizmo.attach(g);outline.setFromObject(g);outline.visible=true}
+ let root=$('layers');root.replaceChildren()
+ pieces().forEach((p,j)=>{
+  let b=btn('',()=>select(j));b.className='item'+(i===j?' active':'');b.title=lib.get(p.key).path+'　#'+p.mesh
+  let eye=el('strong',p.hidden?'○':'◉');eye.title='显示 / 隐藏，隐藏项不导出'
+  eye.onclick=e=>{e.stopPropagation();checkpoint();p.hidden=!p.hidden;paint(j);select(i)}
+  b.append(el('em',String(j+1).padStart(2,'0')),el('b',p.name,'flex'),el('span',p.glow&&spec()?'✦':'','z'),eye)
+  root.append(b)
+ })
+ $('count').textContent=pieces().length;sync();stats()
+ if(i>=0)root.children[i].scrollIntoView({block:'nearest'})
+}
+$('wreck').onclick=async()=>{stop();doc._showWreck=!broken();await load(doc,false);fit();status(broken()?'残骸 · 静止　/　与完整塔身一起导出':'完整塔身 · 可预览自转')}
+$('pink').onchange=e=>{checkpoint();pieces()[selected].tongue=e.target.checked;if(e.target.checked)pieces()[selected].glow=false;paint(selected);select(selected)}
+$('glow').onchange=e=>{checkpoint();if(e.target.checked)pieces()[selected].tongue=false;pieces()[selected].glow=e.target.checked;paint(selected);select(selected)}
+$('label').onchange=e=>{checkpoint();pieces()[selected].name=e.target.value;select(selected)}
+async function add(p){let g=await make(p);checkpoint();pieces().push(p);assembly.add(g);paint(pieces().length-1);select(pieces().length-1);if(pieces().length===1)fit()}
+$('add').onclick=async()=>{
+ let key=active,mesh=+$('meshes').value,g=await geo(key,mesh),size=dims(g).toArray().map(n=>Math.max(.001,n))
+ await add({key,mesh,name:lib.get(key).name,pos:pieces().length?orbit.target.toArray():[0,0,size[2]/2],size,rot:[0,0,0],glow:key===badge})
+}
+$('dup').onclick=()=>{let p=structuredClone(pieces()[selected]);p.name+=' 副本';p.pos[0]+=p.size[0]*1.12;add(p)}
+$('remove').onclick=()=>{checkpoint();pieces().splice(selected,1);assembly.remove(assembly.children[selected]);trimSoon();select(-1)}
+function setTool(t){tool=t;gizmo.setMode(t);all('[data-tool]').forEach(b=>b.classList.toggle('on',b.dataset.tool===t))}
+all('[data-tool]').forEach(b=>b.onclick=()=>setTool(b.dataset.tool))
+$('snap').onclick=e=>{let on=e.target.classList.toggle('on');gizmo.setTranslationSnap(on?.25:null);gizmo.setRotationSnap(on?15*rad:null);gizmo.setScaleSnap(on?.1:null)}
+gizmo.addEventListener('dragging-changed',e=>{orbit.enabled=!e.value;if(e.value)drag=snapshot();else if(drag&&drag!==snapshot()){checkpoint(drag);stats()}})
+gizmo.addEventListener('objectChange',()=>{
+ let g=gizmo.object,p=pieces()[selected];if(!g||!p)return
+ p.pos=g.position.toArray();p.rot=g.rotation.toArray().slice(0,3).map(n=>n/rad)
+ if(tool==='scale'&&$('link').checked&&drag){
+  let old=pieces(JSON.parse(drag))[selected].size,r=g.scale.toArray().map((n,i)=>n/old[i]),j='XYZ'.indexOf(gizmo.axis)
+  if(j>=0)g.scale.fromArray(old.map(x=>x*Math.max(.001,r[j])))
+ }
+ g.scale.clampScalar(.001,5000);p.size=g.scale.toArray();sync();stats()
+})
+let down
+view.addEventListener('pointerdown',e=>{down=e.button===0&&!gizmo.axis?[e.clientX,e.clientY]:null})
+view.addEventListener('pointerup',e=>{
+ if(!down||Math.hypot(e.clientX-down[0],e.clientY-down[1])>4||playing)return
+ let r=view.getBoundingClientRect(),ray=new T.Raycaster()
+ ray.setFromCamera({x:(e.clientX-r.left)/r.width*2-1,y:1-(e.clientY-r.top)/r.height*2},cam)
+ let hit=ray.intersectObjects(assembly.children.filter(g=>g.visible),true)[0]
+ select(assembly.children.indexOf(hit?.object.parent))
+})
+const dialog=document.querySelector('dialog')
+function modal(title){$('title').textContent=title;$('body').replaceChildren();if(!dialog.open)dialog.showModal();return $('body')}
+$('close').onclick=()=>dialog.close()
+$('pick').onclick=()=>{
+ let root=modal('选择要替换的游戏资产'),q=el('input'),r=el('div')
+ q.placeholder='搜索名字、路径或 ID';r.id='results';root.append(q,r)
+ q.oninput=()=>results(q.value,'全部',r,async k=>{try{await changeTarget(k);dialog.close()}catch(e){$('title').textContent=e.message}})
+ q.oninput();q.focus()
+}
+$('new').onclick=()=>{let r=modal('新建空白工程');r.append(el('p','将保留当前替换目标。请先保存要保留的修改。'),btn('新建',()=>{dialog.close();load({...doc,name:'新拼装模型',parts:[],wreck:null,_showWreck:false,audio:false,seconds:0,color:false})}))}
+$('open').onclick=async()=>{
+ let r=modal('打开工程')
+ for(let name of await api('projects')){let b=btn(name,async()=>{let d=await api('projects/'+encodeURIComponent(name));dialog.close();load(d)});b.className='item';r.append(b)}
+}
+$('save').onclick=async()=>{let res=await api('save',doc);status('工程已保存　projects / '+res.file)}
+$('export').onclick=async()=>{
+ if(!['18787','18786'].includes(location.port)){modal('请重新打开 Launch.cmd').append(el('p','请先保存工程，再使用新版编辑器。'));return}if(busy)return;busy=true;$('export').disabled=true;status('正在拼合网格、写入补丁并校验…')
+ try{
+ let res=await api('build',doc),root=modal('MOD 已导出')
+ root.append(el('p','已写入 exports 文件夹，'+res.count+' 条资源记录通过回读。将 ZIP 导入 Arsenal 即可部署。'))
+ let a=el('a',res.file);a.href='/exports/'+encodeURIComponent(res.file);a.download=res.file;root.append(a)
+ status('导出完成　'+res.file)
+ }catch(e){modal('导出失败').append(el('p',e.message));status('导出失败　'+e.message)}
+ finally{busy=false;$('export').disabled=false}
+}
+window.onkeydown=e=>{
+ if(dialog.open||e.target.matches('input,select,textarea'))return
+ let k=e.key.toLowerCase()
+ if(e.ctrlKey||e.metaKey){let id={d:'dup',s:'save',z:e.shiftKey?'redo':'undo',y:'redo'}[k];if(id){e.preventDefault();$(id).click()}return}
+ if(k==='delete')$('remove').click();if(k==='escape')select(-1);if(k==='f')fit()
+ if(['w','e','r'].includes(k))setTool({w:'translate',e:'rotate',r:'scale'}[k])
+}
+library();await Promise.all([choose(tower),api('projects/Arrowhead.json').then(d=>load(d))])
+
+$('soundSettings').onclick=()=>{
+ let root=modal('炮艇塔音乐'),pick=el('input'),label=el('p',doc.trackName||'剑马西行'),range=el('input'),gain=el('input'),track=doc.track||'song-v2',name=label.textContent
+ for(let [field,value,min,max] of [[range,doc.radius??50,1,500],[gain,doc.gain??-3,-60,12]]){
+  field.type='number';field.min=min;field.max=max;field.value=value;field.required=true;field.step='any'
+ }
+ pick.type='file';pick.accept='audio/*,.mp3,.wav,.flac,.m4a,.aac,.ogg,.opus,.wma,.aiff,.aif,.mp4,video/mp4'
+ let apply=btn('应用并启用音乐',()=>{
+  if(!range.reportValidity()||!gain.reportValidity())return
+  checkpoint();Object.assign(doc,{radius:+range.value,gain:+gain.value,track,trackName:name,audio:true,audioBinding:binding.value})
+  $('audio').disabled=!!broken()&&binding.value==='intact'
+  $('audio').checked=!$('audio').disabled
+  $('audio').parentNode.lastChild.textContent=binding.value==='both'?' 持续音乐':broken()?' 残骸静音':' 塔身音乐'
+  dialog.close();stats();status(name+' · '+doc.radius+' 米 · '+doc.gain+' dB　请保存工程并重新导出')
+ })
+ let reset=btn('恢复剑马西行',()=>{player.stop();track='song-v2';name=label.textContent='剑马西行';pick.value=''})
+ pick.onchange=async()=>{
+  let f=pick.files[0];if(!f)return
+  player.stop();pick.disabled=apply.disabled=reset.disabled=true;label.textContent='正在本机提取音轨并转换…'
+  try{
+   let r=await fetch('/audio',{method:'POST',body:f}),data=await r.json()
+   if(!r.ok)throw Error(data.error)
+   track=data.track;name=f.name;label.textContent=name+' · '+data.seconds+' 秒'
+  }catch(e){label.textContent=e.message+'，保留 '+name}
+  finally{pick.disabled=apply.disabled=reset.disabled=false}
+ }
+ const binding=el('select')
+ binding.ariaLabel='音乐绑定'
+ binding.add(new Option('完整塔身 · 按曲长播放（v7）','intact'))
+ binding.add(new Option('持续循环 · 包括残骸（旧版）','both'))
+ binding.value=doc.audioBinding||'intact'
+ const note=el('small','每次触发只播一遍，按曲长安排下一次。试听模拟摧毁即停。游戏中若停止动作未命中，当前曲目会播完，残骸动画仍在运行时可能再次触发。')
+ root.append(el('b','音乐绑定 · 炮艇塔'),binding,note)
+ const player=listen(root,range,gain,()=>track,pick,binding)
+ binding.onchange=()=>{note.hidden=binding.value==='both';player.stop()}
+ binding.onchange()
+ root.append(el('p','最大可听距离（米） · 1 至 500'),range,el('p','音源增益（dB） · −60 至 +12'),gain,el('p','替换音乐 · 音频文件或 MP4，自动匹配响度'),pick,label,reset,apply)
+}
+
+function listen(root,radius,gain,track,pick,binding){
+ const panel=el('div'),title=el('b','距离试听 · '+lib.get(doc.target).name+' / 模型原点'),chart=el('canvas'),readout=el('output'),slider=el('input'),row=el('div','','row'),speed=el('select')
+ panel.style='background:#0d1722;padding:12px;border-radius:6px;display:grid;gap:9px'
+ chart.width=960;chart.height=184;chart.style='width:100%;height:92px'
+ slider.type='range';slider.min=0;slider.step='.01';slider.ariaLabel='潜兵距离'
+ speed.ariaLabel='移动速度';speed.style.width='92px'
+ for(let n of [1,3,5,8,15,30])speed.add(new Option(n+' m/s',n,false,n===5))
+ let request,ctx,source,volume,meter,frame,dir=0,last=0,seq=0,dist=Math.min(5,+radius.value*.1),loading=false
+ const play=btn('▶ 试听',()=>source||loading?stop():start(0)),near=btn('走近',()=>start(-1)),far=btn('远离',()=>start(1)),hold=btn('停步',()=>{dir=0;draw()})
+ let dead=!!broken()
+ const muted=()=>dead&&binding.value==='intact'
+ const toggle=btn('',()=>{
+  dead=!dead
+  if(muted())stop()
+  else draw()
+ })
+ row.append(play,near,far,hold,speed,toggle)
+ panel.append(title,chart,slider,readout,row,el('small','到达端点自动折返。曲线为近似值，电平为试听信号 RMS，未计入游戏混音、遮挡和设备音量。'))
+ root.append(panel)
+ const R=()=>Math.max(1,Math.min(500,+radius.value||1))
+ // Interpolate the native half-sine and logarithmic segments in amplitude.
+ function amp(x){
+  if(x<=.05)return 1
+  if(x>=1)return 0
+  if(x<.2)return 1-.498812765*Math.sin((x-.05)/.15*Math.PI/2)
+  return .501187235*(1-(x-.2)/.8)**3
+ }
+ let samples=new Float32Array(2048)
+ function draw(){
+  toggle.textContent=dead?'模拟重建':'模拟摧毁'
+  title.textContent='距离试听 · 炮艇塔 / '+(dead?'残骸':'完整塔身')
+  play.disabled=near.disabled=far.disabled=hold.disabled=muted()
+  const r=R(),max=r*1.2
+  dist=Math.min(max,Math.max(0,dist));slider.max=max;slider.value=dist
+  let a=muted()?0:amp(dist/r),db=a?20*Math.log10(a):-Infinity,rms=0
+  if(volume){
+   volume.gain.setTargetAtTime(a*10**(Math.min(12,Math.max(-60,+gain.value))/20),ctx.currentTime,.012)
+   meter.getFloatTimeDomainData(samples)
+   for(let x of samples)rms+=x*x
+   rms=Math.sqrt(rms/samples.length)
+  }
+  readout.textContent=dist.toFixed(1)+' m　'+(a?'衰减 '+db.toFixed(1)+' dB':muted()?'残骸 · 静音':'范围外 · 静音')+'　电平 '+(rms>.00001?(20*Math.log10(rms)).toFixed(1):'−∞')+' dBFS'
+  near.classList.toggle('on',dir<0);far.classList.toggle('on',dir>0)
+  let c=chart.getContext('2d');c.save();c.clearRect(0,0,960,184);c.scale(2,2)
+  c.fillStyle='#1d3044';c.fillRect(12,9,380,60);c.fillStyle='#94a6b9';c.font='12px sans-serif'
+  c.fillText('0 m',12,87);c.fillText(r+' m',377,87);c.fillText('范围外',422,38)
+  c.strokeStyle='#71daff';c.lineWidth=2;c.beginPath()
+  for(let i=0;i<=456;i++)c.lineTo(i+12,69-58*amp(i/380))
+  c.stroke()
+  let x=12+456*dist/max;c.strokeStyle=c.fillStyle='#ffda54';c.beginPath();c.moveTo(x,6);c.lineTo(x,72);c.stroke();c.beginPath();c.arc(x,69-58*a,5,0,7);c.fill();c.restore()
+ }
+ function tick(now){
+  dist+=dir*+speed.value*Math.min(.1,(now-last)/1000);last=now
+  if(dist<=0&&dir<0||dist>=R()*1.2&&dir>0)dir=-dir
+  draw();frame=requestAnimationFrame(tick)
+ }
+ function stop(){
+  seq++;loading=false;request?.abort();request=null;cancelAnimationFrame(frame);if(source){source.onended=null;source.stop();source.disconnect()}ctx?.close();ctx=source=volume=meter=null;dir=0;play.textContent='▶ 试听';draw()
+ }
+ async function start(direction){
+  if(pick.disabled||muted())return
+  dir=direction
+  if(source||loading)return
+  if(dir<0&&dist<1)dist=R()*1.1
+  loading=true;let token=++seq;play.textContent='加载中…'
+  try{
+   let ac=ctx=new AudioContext();await ac.resume()
+   if(seq!==token)return
+   request=new AbortController()
+   let res=await fetch('/listen?k='+encodeURIComponent(track()),{signal:request.signal})
+   if(!res.ok)throw Error('音轨读取失败')
+   let bytes=await res.arrayBuffer();if(seq!==token)return
+   let buffer=await ac.decodeAudioData(bytes)
+   if(seq!==token)return
+   source=ac.createBufferSource();source.buffer=buffer;source.loop=true
+   source.onended=()=>{if(seq===token)stop()}
+   volume=ac.createGain();volume.gain.value=0;meter=ac.createAnalyser()
+   source.connect(volume).connect(meter).connect(ac.destination)
+   play.textContent='■ 停止';loading=false;source.start();last=performance.now();tick(last)
+  }catch(e){if(seq===token){stop();readout.textContent=e.message}}
+ }
+ dialog.addEventListener('close',stop,{once:true})
+ slider.oninput=()=>{dir=0;dist=+slider.value;draw()}
+ radius.oninput=gain.oninput=draw;draw();return {stop}
+}
+
