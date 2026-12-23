@@ -23,7 +23,7 @@ def verify_unit(a,b,g,scoped=True):
  for i in (20,21,22):
   x=m.meshes[i];s=m.streams[x['stream_index']];z=x['sections'][0]
   assert x==dict(old.meshes[i],section_offset=old.meshes[i]['section_offset']+336)
-  tri=np.frombuffer(g,'<u2',z['num_indices'],s.index_buffer_offset+2*z['index_offset']).reshape(-1,3)
+  tri=np.frombuffer(g,'<u%d'%(2+2*s.index_buffer_type),z['num_indices'],s.index_buffer_offset+(2+2*s.index_buffer_type)*z['index_offset']).reshape(-1,3)
   assert np.all(tri==tri[:,0,None])
   p=z['vertex_offset']*s.vertex_stride;n=z['num_vertices']*s.vertex_stride
   assert g[s.vertex_buffer_offset+p:s.vertex_buffer_offset+p+n]==original[2][old.streams[2].vertex_buffer_offset+p:old.streams[2].vertex_buffer_offset+p+n]
@@ -31,7 +31,7 @@ def verify_unit(a,b,g,scoped=True):
   x=m.meshes[mi];s=m.streams[x['stream_index']]
   p=m.h.bone_info_offset;p+=u(b,p+4+4*x['lod_index']);r=p+u(b,p+12)
   for j,sec in enumerate(x['sections']):
-   idx=np.frombuffer(g,'<u2',sec['num_indices'],s.index_buffer_offset+2*sec['index_offset'])
+   idx=np.frombuffer(g,'<u%d'%(2+2*s.index_buffer_type),sec['num_indices'],s.index_buffer_offset+(2+2*s.index_buffer_type)*sec['index_offset'])
    assert idx.max()<sec['num_vertices']
    assert len(idx)%3==0
    v=np.frombuffer(g,'u1',sec['num_vertices']*40,s.vertex_buffer_offset+sec['vertex_offset']*40).reshape(-1,40)
@@ -53,7 +53,7 @@ def verify_unit(a,b,g,scoped=True):
   assert (6,0) not in layout(s)
   if i>=8:assert x['material_slot_ids']==[BODY,LIGHT,TONGUE] and len(x['sections'])==3
   for j,z in enumerate(x['sections']):
-   ids=np.frombuffer(g,'<u2',z['num_indices'],s.index_buffer_offset+2*z['index_offset'])
+   ids=np.frombuffer(g,'<u%d'%(2+2*s.index_buffer_type),z['num_indices'],s.index_buffer_offset+(2+2*s.index_buffer_type)*z['index_offset'])
    assert np.array_equal(ids,batches[j] if i>=8 else np.concatenate(batches))
    assert ids.max()<z['num_vertices'] and z['vertex_offset']+z['num_vertices']<=s.num_vertices
    pts=np.ndarray((len(verts),3),dtype='<f',buffer=g,offset=s.vertex_buffer_offset+z['vertex_offset']*s.vertex_stride+layout(s)[0,0][0],strides=(s.vertex_stride,4))

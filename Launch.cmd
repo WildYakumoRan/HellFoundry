@@ -2,11 +2,11 @@
 setlocal
 cd /d "%~dp0"
 if /i not "%~1"=="--console" (
-    start "Foundry v005 - Editor" "%ComSpec%" /d /c call Launch.cmd --console
+    start "Foundry v013 - Editor" "%ComSpec%" /d /c call Launch.cmd --console
     exit /b
 )
-title Foundry v005 - Close this window to stop the editor
-echo Foundry v005
+title Foundry v013 - Close this window to stop the editor
+echo Foundry v013
 echo Keep this window open while editing. Close it to stop the server.
 set OPENBLAS_NUM_THREADS=1
 if exist "Foundry.exe" (
