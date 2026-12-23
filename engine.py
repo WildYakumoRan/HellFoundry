@@ -6,7 +6,12 @@ os.environ['OPENBLAS_NUM_THREADS']='1'
 import numpy as np
 import lz4.block
 ROOT=Path(__file__).resolve().parent
-DATA=ROOT.parents[1]/'data'
+if getattr(sys,'frozen',False):
+ from portable import locate
+ ROOT=Path(sys.executable).resolve().parent
+ DATA=locate(ROOT)
+else:
+ DATA=ROOT.parents[1]/'data'
 sys.path[:0]=[str(ROOT/'vendor'),str(ROOT/'vendor/hd2-srkit')]
 import hd2_game_data as gd
 from srkit.resources.unit import UnitHeader,codec,_parse_transform_view
@@ -14,7 +19,7 @@ from srkit.util.ids import NameTable
 from srkit.container.package import Package,TocEntry
 gd.lz4_block=lz4.block.decompress
 db=gd.Data(str(DATA))
-units=json.loads((ROOT/'units.json').read_text())
+units=json.loads((ROOT/'units.json').read_text(encoding='utf-8'))
 target='a8ae6952b375ef6c'
 UNIT=gd.murmur64(b'unit')
 def u(b,o):return struct.unpack_from('<I',b,o)[0]
@@ -116,8 +121,22 @@ def emblem():
     face=[(l,-4,z),(r,-4,z),(r,4,z),(l,4,z)]
     quad(face if dy<0 else face[::-1])
  return np.array(points)/220,np.array(tri),np.zeros((len(points),2))
+def external_mesh(data):
+ n,m=struct.unpack_from('<II',data)
+ if not 3<=n<=2000000 or m<3 or m%3 or len(data)!=8+20*n+4*m:raise ValueError('外部网格结构或大小无效')
+ v=np.frombuffer(data,'<f4',3*n,8).reshape(-1,3)
+ uv=np.frombuffer(data,'<f4',2*n,8+12*n).reshape(-1,2)
+ ix=np.frombuffer(data,'<u4',m,8+20*n)
+ if ix.max()>=n or not np.isfinite(v).all() or not np.isfinite(uv).all():raise ValueError('外部网格包含无效数据')
+ return v,ix,uv
+
 @functools.lru_cache(12)
 def geometry(k,mesh=-1):
+ if re.fullmatch('model-[a-f0-9]{32}',k):
+  return external_mesh((ROOT/'projects'/(k+'.mesh')).read_bytes())
+ if k.startswith('shape-'):
+  from solids import solid
+  return solid(k[6:])
  if k==EMBLEM:return emblem()
  m=Model(read(k))
  if mesh<0:
@@ -141,7 +160,8 @@ def info(k):
 def rotation(deg):
  x,y,z=np.radians(deg);a,b,c=np.cos([x,y,z]);d,e,f=np.sin([x,y,z])
  return np.array([[1,0,0],[0,a,-d],[0,d,a]])@np.array([[b,0,e],[0,1,0],[-e,0,b]])@np.array([[c,-f,0],[f,c,0],[0,0,1]])
-def combine(doc):
+def combine(doc,colors=False):
+ C=[]
  P=[];U=[];I=[[],[]];n=0
  for obj in doc['parts']:
   if obj.get('hidden'):continue
@@ -150,10 +170,15 @@ def combine(doc):
   if size.shape!=(3,) or min(size)<=0:raise ValueError('尺寸必须为正数')
   v=((v-(v.max(0)+v.min(0))/2)/np.maximum(np.ptp(v,axis=0),1e-6)*size)@rotation(obj['rot']).T+obj['pos']
   if not np.isfinite(v).all() or np.max(np.abs(v))>5000:raise ValueError('坐标超出范围')
+  if colors:
+   tint=obj.get('tint') or '#ffffff'
+   if not re.fullmatch('#[0-9a-fA-F]{6}',tint):raise ValueError('无效的零件颜色')
+   C.append(np.tile(np.frombuffer(bytes.fromhex(tint[1:]+'ff'),'u1'),(len(v),1)))
   P.append(v);U.append(uv);I[int(bool(obj.get('glow')))].append(ix+n);n+=len(v)
   if n>65535:raise ValueError('超过 65535 顶点，请选择更低精度的网格')
  if not P:raise ValueError('请添加至少一个可见零件')
- return np.concatenate(P),np.concatenate(U),[np.concatenate(a) if a else np.array([],int) for a in I]
+ result=np.concatenate(P),np.concatenate(U),[np.concatenate(a) if a else np.array([],int) for a in I]
+ return (*result,np.vstack(C)) if colors else result
 def normals(v,idx):
  f=idx.reshape(-1,3);a,b,c=v[f].transpose(1,0,2);q=np.cross(b-a,c-a)
  q/=np.maximum(np.linalg.norm(q,axis=1)[:,None],1e-10);N=np.zeros_like(v)
@@ -188,7 +213,8 @@ def spin_clip(b,period):
  return bytes(out)
 
 def bake(m,group,combo,spin=False,tower=False,doors=False):
- v,uv,(base,light)=combo
+ v,uv,(base,light)=combo[:3]
+ colors=combo[3] if len(combo)>3 else None
  b=bytearray(m.b);gpu=bytearray(m.g)
  gs=groups(m)
  if group not in gs:raise ValueError('目标 LOD 组无效')
@@ -245,6 +271,9 @@ def bake(m,group,combo,spin=False,tower=False,doors=False):
       elif n==4:verts[:,a]=255
       else:raise ValueError('此骨骼权重格式尚待支持')
     if ty==5 and tower:verts[:,a:a+n]=255
+    if (ty,layer,n)==(5,0,4) and colors is not None and any(c['type']==5 and c['index']==0 and c['format_name']=='rgba_r8g8b8a8' for c in s.components):
+     mask=np.any(colors[:,:3]!=255,axis=1)
+     verts[mask,a:a+3]=colors[mask,:3]
    vo=len(vb)//s.vertex_stride;ioff=len(ib)//w
    vb.extend(verts.tobytes());ib.extend(indices.astype('<u%d'%w).tobytes());ib.extend(bytes(w*3))
    saved[key]=(vo,ioff)
@@ -308,7 +337,7 @@ def build(doc):
  k=doc['target'];group=doc['group'];tower=k==target and group==1
  seconds=float(doc.get('seconds',0)) if tower else 0
  if seconds and not 5<=seconds<=60:raise ValueError('自转周期范围为 5 至 60 秒')
- combo=combine(doc);name=str(doc['name']).strip()[:56]
+ combo=combine(doc,True);name=str(doc['name']).strip()[:56]
  if not name:raise ValueError('请填写工程名称')
  audio=tower and doc.get('audio');color=tower and doc.get('color')
  scoped=audio and doc.get('audioBinding','intact')=='intact'

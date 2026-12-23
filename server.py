@@ -1,7 +1,7 @@
 import threading,webbrowser,traceback,urllib.parse,shutil
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from engine import *
-PORT=18787
+PORT=18796 if getattr(sys,'frozen',False) else 18795
 HOST='127.0.0.1:'+str(PORT)
 aliases={target:'炮艇塔',EMBLEM:'光能者徽记','be018c9bab248d20':'机器人油桶','410642dc8640bd28':'小型集装箱','70c4bc03e447bd62':'工厂齿轮','dedfc9d33f30a03f':'管道法兰','274e4373a9207c1c':'大型发电机','a946ee6908b8ec53':'战壕墙','f30a09028de672e8':'战壕立柱','1507666887aef41f':'输油管道','f42df341056aa328':'货箱','06eb206c61633239':'防护栏','d48a925b69054803':'警示灯','a847d8372962ce35':'弹药箱','42221b9d6d5df343':'爆炸电池','98a6e52efe1b3d7e':'坦克陷阱','da8101548e6afdbb':'通讯塔'}
 catalog=[[k,aliases.get(k,''),units[k][0] if k in units else 'content/ui/shared/faction/faction_logo_illuminate'] for k in dict.fromkeys([*aliases,*units])]
@@ -42,6 +42,8 @@ class Handler(BaseHTTPRequestHandler):
    url=urllib.parse.urlsplit(self.path);path=urllib.parse.unquote(url.path)
    q=dict(urllib.parse.parse_qsl(url.query));k=q.get('k')
    if path=='/catalog':return self.reply(catalog)
+   if path=='/source' and re.fullmatch('model-[0-9a-f]{32}',k):
+    return self.stream_file(ROOT/'projects'/(k+'.glb'),'model/gltf-binary')
    if path=='/projects':return self.reply([p.name for p in sorted((ROOT/'projects').glob('*.json'),key=lambda p:-p.stat().st_mtime)])
    if path=='/info':
     with asset_slots:return self.reply(info(k))
@@ -50,7 +52,8 @@ class Handler(BaseHTTPRequestHandler):
     if not re.fullmatch('song-v2|audio-[0-9a-f]{32}',k):raise ValueError('音轨无效')
     with audio_slot,tempfile.TemporaryDirectory() as tmp:
      wav=Path(tmp)/'preview.wav'
-     subprocess.run([ROOT/'vendor/vgm/vgmstream-cli.exe','-i','-o',wav,ROOT/'projects'/(k+'.wem')],check=True,capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW,timeout=90)
+     shutil.copyfile(ROOT/'projects'/(k+'.wem'),Path(tmp)/'audio.wem')
+     subprocess.run([ROOT/'vendor/vgm/vgmstream-cli.exe','-i','-o','preview.wav','audio.wem'],cwd=tmp,check=True,capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW,timeout=90)
      return self.stream_file(wav,'audio/wav')
    if path=='/mesh':
     with asset_slots:v,idx,_=geometry(k,int(q.get('m',-1)))
@@ -69,10 +72,27 @@ class Handler(BaseHTTPRequestHandler):
   try:
    if self.headers.get('Origin')!='http://'+self.host or self.headers.get('Host')!=self.host:raise ValueError('仅限本地编辑器')
    n=int(self.headers['Content-Length'])
+   if self.path in ('/external','/blend'):
+    if not 0<n<=256*1024**2:raise ValueError('模型文件上限为 256 MiB')
+    data=self.rfile.read(n)
+    if self.path=='/blend':
+     from blender_bridge import convert_blend
+     with build_lock:return self.reply(convert_blend(ROOT,data),'model/gltf-binary')
+    size=u(data,0)
+    mesh=data[4:4+size];external_mesh(mesh)
+    glb=data[4+size:]
+    if glb and (glb[:4]!=b'glTF' or u(glb,8)!=len(glb)):raise ValueError('GLB 格式错误')
+    key='model-'+uuid.uuid4().hex
+    if glb:(ROOT/'projects'/(key+'.glb')).write_bytes(glb)
+    (ROOT/'projects'/(key+'.mesh')).write_bytes(mesh)
+    return self.reply(dict(key=key))
    if self.path=='/audio':
     from convert import import_audio
     return self.reply(import_audio(self.rfile,n))
    if n>2000000:raise ValueError('工程过大')
+   if self.path=='/model':
+    from modeling import model
+    with build_lock:return self.reply(model(json.loads(self.rfile.read(n))))
    doc=json.loads(self.rfile.read(n));title='FD-'+safe(doc['name'])
    if self.path=='/save':
     return self.reply(dict(file=save('projects',title,'.json',json.dumps(doc,ensure_ascii=False,indent=2).encode())))
@@ -102,4 +122,6 @@ if __name__=='__main__':
  print(url,flush=True)
  if '--quiet' not in sys.argv:webbrowser.open(url)
  server.serve_forever()
+
+
 

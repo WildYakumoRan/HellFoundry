@@ -1,3 +1,4 @@
+import {destination,preview as previewFile,output} from './exchange.js'
 import * as T from 'three'
 import {OrbitControls} from './three/OrbitControls.js'
 import {TransformControls} from './three/TransformControls.js'
@@ -65,6 +66,12 @@ function pieces(d=doc){return broken(d)?d.wreck:d.parts}
 function paint(i){
  let p=pieces()[i],g=assembly.children[i],o=g.children[0]
  o.material=broken()&&p.tongue?pink:spec()&&p.glow?(doc.color?cyan:red):(spec()&&doc.color?blue:steel)
+ if(p.tint){
+  if(!o.userData.coat)o.userData.coat=new T.MeshStandardMaterial({side:T.DoubleSide,metalness:.2,roughness:.48})
+  o.material=o.userData.coat
+  o.material.color.set(p.tint)
+  o.material.emissive.set(spec()&&p.glow?p.tint:0).multiplyScalar(.5)
+ }
  g.position.fromArray(p.pos);g.rotation.fromArray(p.rot.map(v=>v*rad));g.scale.fromArray(p.size);g.visible=!p.hidden
 }
 async function make(p){
@@ -187,7 +194,7 @@ $('groups').onchange=()=>changeTarget(doc.target,+$('groups').value)
 $('asTarget').onclick=()=>changeTarget(active,meta.groups.find(g=>g.mesh===+$('meshes').value)?.id)
 async function load(data,reset=true){
  let id=++epoch;let [a,objects]=await Promise.all([api('info?k='+data.target),Promise.all(pieces(data).map(make))]);if(id!==epoch)return
- stop();doc=data;assembly.clear();trimSoon();for(let g of objects)assembly.add(g)
+ stop();doc=data;assembly.children.forEach(g=>g.children[0].userData.coat?.dispose());assembly.clear();trimSoon();for(let g of objects)assembly.add(g)
  $('name').value=doc.name;$('seconds').value=doc.seconds
  for(let key of ['color','audio','doors'])$(key).checked=!!doc[key]
  await setTarget(doc.target,doc.group,a)
@@ -215,6 +222,7 @@ for(let [key,title] of Object.entries({pos:'位置',rot:'角度',size:'尺寸'})
 function sync(){
  let p=pieces()[selected]
  for(let [field,k,i] of fields){field.disabled=!p;field.value=p?+p[k][i].toFixed(4):''}
+ $('tint').value=p?.tint||'#ffffff';$('tint').disabled=!p;$('untint').disabled=!p?.tint
  $('pink').checked=!!p?.tongue;$('pink').disabled=!p; $('label').value=p?.name||'';$('glow').checked=!!p?.glow;$('glow').disabled=!p||!spec()
  for(let id of ['label','dup','remove'])$(id).disabled=!p
 }
@@ -224,7 +232,7 @@ function select(i){
  if(g?.visible){gizmo.attach(g);outline.setFromObject(g);outline.visible=true}
  let root=$('layers');root.replaceChildren()
  pieces().forEach((p,j)=>{
-  let b=btn('',()=>select(j));b.className='item'+(i===j?' active':'');b.title=lib.get(p.key).path+'　#'+p.mesh
+  let b=btn('',()=>select(j));b.className='item'+(i===j?' active':'');b.title=lib.get(p.key)?.path||p.name
   let eye=el('strong',p.hidden?'○':'◉');eye.title='显示 / 隐藏，隐藏项不导出'
   eye.onclick=e=>{e.stopPropagation();checkpoint();p.hidden=!p.hidden;paint(j);select(i)}
   b.append(el('em',String(j+1).padStart(2,'0')),el('b',p.name,'flex'),el('span',p.glow&&spec()?'✦':'','z'),eye)
@@ -243,7 +251,7 @@ $('add').onclick=async()=>{
  await add({key,mesh,name:lib.get(key).name,pos:pieces().length?orbit.target.toArray():[0,0,size[2]/2],size,rot:[0,0,0],glow:key===badge})
 }
 $('dup').onclick=()=>{let p=structuredClone(pieces()[selected]);p.name+=' 副本';p.pos[0]+=p.size[0]*1.12;add(p)}
-$('remove').onclick=()=>{checkpoint();pieces().splice(selected,1);assembly.remove(assembly.children[selected]);trimSoon();select(-1)}
+$('remove').onclick=()=>{checkpoint();pieces().splice(selected,1);assembly.children[selected].children[0].userData.coat?.dispose();assembly.remove(assembly.children[selected]);trimSoon();select(-1)}
 function setTool(t){tool=t;gizmo.setMode(t);all('[data-tool]').forEach(b=>b.classList.toggle('on',b.dataset.tool===t))}
 all('[data-tool]').forEach(b=>b.onclick=()=>setTool(b.dataset.tool))
 $('snap').onclick=e=>{let on=e.target.classList.toggle('on');gizmo.setTranslationSnap(on?.25:null);gizmo.setRotationSnap(on?15*rad:null);gizmo.setScaleSnap(on?.1:null)}
@@ -282,17 +290,22 @@ $('open').onclick=async()=>{
 }
 $('save').onclick=async()=>{let res=await api('save',doc);status('工程已保存　projects / '+res.file)}
 $('export').onclick=async()=>{
- if(!['18787','18786'].includes(location.port)){modal('请重新打开 Launch.cmd').append(el('p','请先保存工程，再使用新版编辑器。'));return}if(busy)return;busy=true;$('export').disabled=true;status('正在拼合网格、写入补丁并校验…')
+ if(!['18795','18796'].includes(location.port)){modal('请重新打开 Launch.cmd').append(el('p','请先保存工程，再使用新版编辑器。'));return}if(busy)return;busy=true;$('export').disabled=true;status('正在拼合网格、写入补丁并校验…')
  try{
+ const write=await destination(doc.name,'zip')
+ status('正在拼合网格、写入补丁并校验…')
  let res=await api('build',doc),root=modal('MOD 已导出')
  root.append(el('p','已写入 exports 文件夹，'+res.count+' 条资源记录通过回读。将 ZIP 导入 Arsenal 即可部署。'))
  let a=el('a',res.file);a.href='/exports/'+encodeURIComponent(res.file);a.download=res.file;root.append(a)
+ const zip=await fetch(a.href)
+ if(!zip.ok)throw Error('ZIP 读取失败，请从 exports 取用已生成的文件')
+ await write(await zip.blob())
  status('导出完成　'+res.file)
- }catch(e){modal('导出失败').append(el('p',e.message));status('导出失败　'+e.message)}
+ }catch(e){if(e.name==='AbortError'){status('已取消保存');return}modal('导出失败').append(el('p',e.message));status('导出失败　'+e.message)}
  finally{busy=false;$('export').disabled=false}
 }
 window.onkeydown=e=>{
- if(dialog.open||e.target.matches('input,select,textarea'))return
+ if(dialog.open||document.querySelector(".livePicker:popover-open")||e.target.matches('input,select,textarea'))return
  let k=e.key.toLowerCase()
  if(e.ctrlKey||e.metaKey){let id={d:'dup',s:'save',z:e.shiftKey?'redo':'undo',y:'redo'}[k];if(id){e.preventDefault();$(id).click()}return}
  if(k==='delete')$('remove').click();if(k==='escape')select(-1);if(k==='f')fit()
@@ -424,3 +437,159 @@ function listen(root,radius,gain,track,pick,binding){
  radius.oninput=gain.oninput=draw;draw();return {stop}
 }
 
+
+const solids=[
+ ['box','长方体','▰',[3,2,2]],['cylinder','圆柱','◉',[2,2,3]],['sphere','球体','●',[2,2,2]],['ring','圆环','◎',[3,3,.45]],
+ ['cone','圆锥','▲',[2,2,3]],['pyramid','四棱锥','◭',[3,3,3]],['tip','箭镞','▶',[3,.6,3]],['arrow','箭头','➜',[6,.6,3]]
+]
+let tintDrag=null
+function tintPart(color,live=false){
+ const p=pieces()[selected];if(!p)return
+ if((p.tint||null)!==color){
+  if(!live||tintDrag!==p)checkpoint()
+  if(color)p.tint=color;else delete p.tint
+  paint(selected);$('untint').disabled=!color
+  $('undo').disabled=!history.length;$('redo').disabled=!redo.length
+ }
+ tintDrag=live?p:null
+ if(!live)sync()
+}
+$('tint').oninput=e=>tintPart(e.target.value,true)
+$('tint').onchange=e=>tintPart(e.target.value)
+$('untint').onclick=()=>tintPart(null)
+
+// Use pointer capture so the material and hex field keep tracking outside the pad.
+function livePicker(input){
+ input.onclick=e=>{
+  e.preventDefault()
+  const panel=el('div','','livePicker'),pad=el('div','','svPad'),dot=el('i'),hue=el('input'),hex=el('input'),line=el('div','','row')
+  hue.type='range';hue.min=0;hue.max=360;hue.ariaLabel='色相'
+  hex.maxLength=7;hex.ariaLabel='颜色 HEX'
+  pad.append(dot);line.append(hex,btn('完成',()=>panel.hidePopover()))
+  panel.popover='auto';panel.append(pad,hue,line)
+  ;(dialog.open?dialog:document.body).append(panel)
+  panel.showPopover()
+  const r=input.getBoundingClientRect()
+  panel.style.left=Math.max(4,Math.min(innerWidth-panel.offsetWidth-6,r.right-panel.offsetWidth))+'px'
+  panel.style.top=Math.max(4,Math.min(innerHeight-panel.offsetHeight-6,r.top-panel.offsetHeight-6))+'px'
+  let s,v
+  function draw(){
+   pad.style.backgroundColor='hsl('+hue.value+' 100% 50%)'
+   dot.style.left=s*100+'%';dot.style.top=(1-v)*100+'%'
+   hex.value=input.value
+   hex.style.borderLeft='16px solid '+input.value
+  }
+  function read(){
+   let [r,g,b]=input.value.slice(1).match(/../g).map(x=>parseInt(x,16)/255)
+   v=Math.max(r,g,b);let d=v-Math.min(r,g,b)
+   s=v?d/v:0
+   hue.value=d?((v===r?(g-b)/d:v===g?2+(b-r)/d:4+(r-g)/d)*60+360)%360:0
+   draw()
+  }
+  function update(){
+   const channel=n=>{
+    const k=(n+hue.value/60)%6
+    return Math.round(255*v*(1-s*Math.max(0,Math.min(k,4-k,1)))).toString(16).padStart(2,'0')
+   }
+   input.value='#'+[5,3,1].map(channel).join('')
+   input.dispatchEvent(new Event('input'));draw()
+  }
+  const clamp=x=>Math.max(0,Math.min(1,x))
+  function move(e){
+   const b=pad.getBoundingClientRect()
+   s=clamp((e.clientX-b.left)/b.width);v=1-clamp((e.clientY-b.top)/b.height)
+   update()
+  }
+  pad.onpointerdown=e=>{pad.setPointerCapture(e.pointerId);move(e)}
+  pad.onpointermove=e=>{if(pad.hasPointerCapture(e.pointerId))move(e)}
+  pad.onlostpointercapture=()=>{tintDrag=null}
+  hue.oninput=()=>{if(s===0)s=1;if(v===0)v=1;update()}
+  hue.onchange=()=>{tintDrag=null}
+  hex.oninput=()=>{if(/^#?[a-f0-9]{6}$/i.test(hex.value)){
+   input.value='#'+hex.value.slice(-6);input.dispatchEvent(new Event('input'));read()
+  }}
+  panel.ontoggle=ev=>{if(ev.newState==='closed'){tintDrag=null;panel.remove()}}
+  read()
+ }
+}
+livePicker($('tint'))
+
+$('solid').onclick=()=>{
+ const root=modal('添加几何体'),grid=el('div','','shapeGrid'),row=el('div','','row')
+ const color=el('input');color.type='color';color.value='#67d9ed';color.ariaLabel='几何体颜色';livePicker(color)
+ const sizes=['X','Y','Z'].map(axis=>{
+  const field=el('input');field.type='number';field.step='any';field.min=.001;field.max=5000;field.required=true;field.ariaLabel='尺寸 '+axis
+  row.append(el('b',axis),field);return field
+ })
+ let shape
+ const pick=i=>{
+  shape=solids[i]
+  Array.from(grid.children).forEach((node,j)=>node.classList.toggle('on',i===j))
+  sizes.forEach((f,j)=>f.value=shape[3][j])
+ }
+ solids.forEach(([key,name,icon],i)=>{
+  const b=btn('',()=>pick(i));b.append(el('strong',icon),el('span',name));grid.append(b)
+ })
+ const swatches=el('div','','row')
+ swatches.append(el('b','颜色'),color)
+ for(const hex of ['#e7edf2','#364155','#f55352','#ffa833','#ffdf54','#5ada9d','#67d9ed','#8961ee']){
+  const b=btn('',()=>color.value=hex);b.style.background=hex;b.title=hex;b.className='swatch';swatches.append(b)
+ }
+ const confirm=btn('添加到场景',async()=>{
+  if(!sizes.every(f=>f.reportValidity()))return
+  const size=sizes.map(f=>Number(f.value))
+  const box=bounds(),pos=box.getCenter(new T.Vector3()).toArray()
+  if(pieces().some(p=>!p.hidden))pos[0]=box.max.x+size[0]/2+Math.max(.15,size[0]*.05)
+  else pos.splice(0,3,0,0,size[2]/2)
+  confirm.disabled=true
+  try{
+   await add({key:'shape-'+shape[0],mesh:0,name:shape[1],tint:color.value,size,pos,rot:[0,0,0]})
+   dialog.close();fit();status('已添加 '+shape[1]+' · W 移动，E 旋转，R 拉伸')
+  }catch(e){
+   const note=el('p','添加失败 · '+e.message+'。请保存工程并关闭旧服务，重新运行 Launch.cmd。')
+   root.append(note);note.scrollIntoView()
+  }finally{confirm.disabled=false}
+ })
+ confirm.className='primary'
+ root.append(grid,el('b','局部尺寸（米）'),row,swatches,el('small','箭头朝 +X，厚度沿 Y。导出颜色需要目标网格支持 RGBA 顶点色，显色取决于游戏材质。'),confirm)
+ pick(0)
+}
+
+$('exchange').onclick=()=>{
+ const root=modal('模型文件'),input=el('input')
+ input.type='file';input.accept='.glb,.obj,.blend';input.hidden=true
+ const insert=async p=>{
+  const box=bounds()
+  p.pos=pieces().some(o=>!o.hidden)?[box.max.x+p.size[0]/2+.2,...box.getCenter(new T.Vector3()).toArray().slice(1)]:[0,0,p.size[2]/2]
+  await add(p);fit()
+ }
+ input.onchange=async()=>{
+  if(!input.files.length)return
+  try{await previewFile(input.files[0],{modal,dialog,el,btn,insert,status,light})}
+  catch(e){modal('导入失败').append(el('p',e.message));status('导入失败')}
+ }
+ const save=async animated=>{
+  try{
+   const write=await destination(doc.name+(animated?'-动画':'-姿势'),'glb')
+   status('正在生成 GLB…')
+   await write(await output(assembly,pieces(),animated))
+   dialog.close();status('已导出 GLB')
+  }catch(e){if(e.name==='AbortError')status('已取消保存');else{root.append(el('p',e.message));status('模型导出失败')}}
+ }
+ const imp=btn('选择文件导入',()=>input.click());imp.className='primary'
+ root.append(input,imp,el('p','GLB 支持骨骼、形态键与关键帧。OBJ 读取静态网格。.blend 需本机 Blender，请先打包外部资源。'),btn('另存当前姿势 GLB',()=>save(false)),el('p','导出当前视图中可见的零件和预览材质。游戏 MOD 使用选定的静态姿势。'))
+ if(pieces().some(p=>p.animated&&!p.hidden))root.append(btn('另存含动画 GLB',()=>save(true)),el('p','保留导入模型的动画片段，其他零件保持静态。'))
+}
+
+
+import {workshop} from './workshop.js'
+$('cad').onclick=()=>{
+ stop()
+ workshop({dialog,modal,parts:pieces(),index:selected,api,light,commit:async(indices,entries)=>{
+  const next=structuredClone(doc),items=pieces(next)
+  const keep=items.filter((_,i)=>!indices.includes(i))
+  items.splice(0,items.length,...keep,...entries)
+  checkpoint()
+  await load(next,false);select(keep.length);fit();status('建模完成 · 已添加 '+entries.length+' 个零件')
+ }})
+}

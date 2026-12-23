@@ -51,17 +51,17 @@ def pink(a):
    if np.max(lut[j,col,:3])>0:lut[j,col,:3]=(.96,.085+.012*j,.218)
  return RUBBLE_LUT,TEX,(b,s,bytes(g))
 def geometry_sets(parts):
- pieces=[];uvs=[];ids=[];n=0
+ pieces=[];uvs=[];colors=[];ids=[];n=0
  for mat in range(3):
   group=[q for q in parts if not q.get('hidden') and (2 if q.get('tongue') else int(q.get('glow',False)))==mat]
   if not group:ids.append(np.array([],dtype=int));continue
-  v,t,ix=combine({'parts':group})
+  v,t,ix,c=combine({'parts':group},True);colors.append(c)
   ids.append(np.concatenate(ix)+n);pieces.append(v);uvs.append(t);n+=len(v)
  if not n or n>65535:raise ValueError('残骸需有 1 至 65535 个顶点')
- return np.vstack(pieces),np.vstack(uvs),ids
+ return np.vstack(pieces),np.vstack(uvs),ids,np.vstack(colors)
 def apply_wreck(raw,combo):
  m=Model(raw);b=bytearray(m.b);h=m.h
- v,uv,ids=combo;ix=np.concatenate(ids)
+ v,uv,ids,colors=combo;ix=np.concatenate(ids)
  # Static rubble and static shadow are separate from the animated tower.
  start=h.mesh_info_offset
  if [len(m.meshes[i]['sections']) for i in range(8,14)]!=[1]*6:raise ValueError('残骸分组已变化')
@@ -79,7 +79,7 @@ def apply_wreck(raw,combo):
    def put(k,val):
     j,w=l[k];vv[:,j:j+w]=np.ascontiguousarray(val).view('u1').reshape(len(v),w)
    put((0,0),v.astype('<f'));put((1,0),normals(v,ix))
-   put((5,0),np.full((len(v),4),255,dtype='u1'))
+   put((5,0),colors)
    if si==0:
     for layer in range(3):
      q=np.mod(uv,1)*.84+.08
